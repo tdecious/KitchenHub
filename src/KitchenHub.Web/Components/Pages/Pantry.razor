@@ -1,0 +1,222 @@
+@page "/pantry"
+@rendermode InteractiveServer
+@inject IDbContextFactory<KitchenHubDbContext> DbFactory
+@inject NavigationManager Navigation
+
+<PageTitle>Pantry</PageTitle>
+
+<div class="page-header">
+    <div>
+        <h1>Pantry</h1>
+        <p class="subtitle">What you have on hand and when it expires.</p>
+    </div>
+    <div class="header-actions">
+        <a class="btn btn-secondary" href="/pantry/import">Import receipt</a>
+        <a class="btn btn-secondary" href="/pantry/dashboard">Dashboard</a>
+        <a class="btn btn-primary" href="/pantry/add">Add item</a>
+    </div>
+</div>
+
+<div class="filter-bar">
+    <button type="button" class="filter-btn @ActiveFilterClass(PantryFilter.All)" @onclick="() => SetFilter(PantryFilter.All)">All (@_allCount)</button>
+    <button type="button" class="filter-btn @ActiveFilterClass(PantryFilter.Expiring)" @onclick="() => SetFilter(PantryFilter.Expiring)">Expiring soon</button>
+    <button type="button" class="filter-btn @ActiveFilterClass(PantryFilter.Expired)" @onclick="() => SetFilter(PantryFilter.Expired)">Expired</button>
+    <button type="button" class="filter-btn @ActiveFilterClass(PantryFilter.LowStock)" @onclick="() => SetFilter(PantryFilter.LowStock)">Low stock</button>
+    <button type="button" class="filter-btn @ActiveFilterClass(PantryFilter.NoDate)" @onclick="() => SetFilter(PantryFilter.NoDate)">No date</button>
+</div>
+
+@if (_loading)
+{
+    <p>Loading…</p>
+}
+else if (_items.Count == 0)
+{
+    <div class="empty-state">
+        @if (_filter == PantryFilter.All)
+        {
+            <p>Your pantry is empty.</p>
+            <a class="btn btn-primary" href="/pantry/add">Add your first item</a>
+        }
+        else
+        {
+            <p>No items match this filter.</p>
+            <button type="button" class="btn btn-secondary" @onclick="() => SetFilter(PantryFilter.All)">Show all</button>
+        }
+    </div>
+}
+else
+{
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Name</th>
+                    <th>On hand</th>
+                    <th>Location</th>
+                    <th>Expires</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var item in _items)
+                {
+                    var status = GroceryExpiration.GetStatus(item.ExpiresOn, _today);
+                    <tr class="@GetRowClass(status, item)">
+                        <td>
+                            <strong>@item.Name</strong>
+                            @if (!string.IsNullOrWhiteSpace(item.Brand))
+                            {
+                                <span class="muted"> — @item.Brand</span>
+                            }
+                            @if (GroceryStock.IsLowStock(item.Quantity, item.MinimumQuantity))
+                            {
+                                <span class="badge badge-info" style="margin-left: 0.35rem;">Low stock</span>
+                            }
+                            @if (item.Allergens.Count > 0)
+                            {
+                                <div class="allergen-tags">@string.Join(" · ", item.Allergens)</div>
+                            }
+                        </td>
+                        <td>@FormatOnHand(item)</td>
+                        <td>@item.Location</td>
+                        <td>
+                            @if (item.ExpiresOn is { } expires)
+                            {
+                                <span class="badge @GetBadgeClass(status)">@expires.ToString("MMM d, yyyy")</span>
+                            }
+                            else
+                            {
+                                <span class="muted">—</span>
+                            }
+                        </td>
+                        <td class="actions">
+                            <button type="button" class="btn btn-link" @onclick="() => Edit(item.Id)">Edit</button>
+                            <button type="button" class="btn btn-link danger" @onclick="() => ConfirmDelete(item)">Delete</button>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+}
+
+@code {
+    private enum PantryFilter { All, Expiring, Expired, LowStock, NoDate }
+
+    private List<GroceryItem> _items = [];
+    private List<GroceryItem> _allItems = [];
+    private int _allCount;
+    private PantryFilter _filter = PantryFilter.All;
+    private bool _loading = true;
+    private DateOnly _today;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _today = DateOnly.FromDateTime(DateTime.Today);
+        _filter = ParseFilterFromQuery();
+        await LoadItemsAsync();
+    }
+
+    private PantryFilter ParseFilterFromQuery()
+    {
+        var uri = Navigation.ToAbsoluteUri(Navigation.Uri);
+        if (!Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query).TryGetValue("filter", out var value))
+        {
+            return PantryFilter.All;
+        }
+
+        return value.ToString().ToLowerInvariant() switch
+        {
+            "expiring" => PantryFilter.Expiring,
+            "expired" => PantryFilter.Expired,
+            "lowstock" => PantryFilter.LowStock,
+            "nodate" => PantryFilter.NoDate,
+            _ => PantryFilter.All
+        };
+    }
+
+    private async Task LoadItemsAsync()
+    {
+        _loading = true;
+        await using var db = await DbFactory.CreateDbContextAsync();
+        _allItems = await db.GroceryItems
+            .OrderBy(i => i.ExpiresOn ?? DateOnly.MaxValue)
+            .ThenBy(i => i.Name)
+            .ToListAsync();
+        _allCount = _allItems.Count;
+        ApplyFilter();
+        _loading = false;
+    }
+
+    private void ApplyFilter()
+    {
+        _items = _filter switch
+        {
+            PantryFilter.Expiring => _allItems
+                .Where(i => GroceryExpiration.GetStatus(i.ExpiresOn, _today) == ExpirationStatus.ExpiringSoon)
+                .ToList(),
+            PantryFilter.Expired => _allItems
+                .Where(i => GroceryExpiration.GetStatus(i.ExpiresOn, _today) == ExpirationStatus.Expired)
+                .ToList(),
+            PantryFilter.LowStock => _allItems
+                .Where(i => GroceryStock.IsLowStock(i.Quantity, i.MinimumQuantity))
+                .ToList(),
+            PantryFilter.NoDate => _allItems
+                .Where(i => i.ExpiresOn is null)
+                .ToList(),
+            _ => _allItems
+        };
+    }
+
+    private void SetFilter(PantryFilter filter)
+    {
+        _filter = filter;
+        ApplyFilter();
+    }
+
+    private string ActiveFilterClass(PantryFilter filter) =>
+        _filter == filter ? "active" : "";
+
+    private void Edit(Guid id) => Navigation.NavigateTo($"/pantry/edit/{id}");
+
+    private async Task ConfirmDelete(GroceryItem item)
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var entity = await db.GroceryItems.FindAsync(item.Id);
+        if (entity is null)
+        {
+            return;
+        }
+
+        db.GroceryItems.Remove(entity);
+        await db.SaveChangesAsync();
+        _allItems.RemoveAll(i => i.Id == item.Id);
+        _allCount = _allItems.Count;
+        ApplyFilter();
+    }
+
+    private static string FormatOnHand(GroceryItem item) =>
+        $"{item.Quantity:g} {item.Unit}";
+
+    private static string GetRowClass(ExpirationStatus status, GroceryItem item)
+    {
+        if (status == ExpirationStatus.Expired)
+        {
+            return "row-expired";
+        }
+
+        if (GroceryStock.IsLowStock(item.Quantity, item.MinimumQuantity))
+        {
+            return "row-low-stock";
+        }
+
+        return status == ExpirationStatus.ExpiringSoon ? "row-expiring" : "";
+    }
+
+    private static string GetBadgeClass(ExpirationStatus status) => status switch
+    {
+        ExpirationStatus.Expired => "badge-danger",
+        ExpirationStatus.ExpiringSoon => "badge-warning",
+        _ => "badge-ok"
+    };
+}

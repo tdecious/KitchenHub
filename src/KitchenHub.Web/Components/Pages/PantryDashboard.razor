@@ -1,0 +1,146 @@
+@page "/pantry/dashboard"
+@rendermode InteractiveServer
+@inject IDbContextFactory<KitchenHubDbContext> DbFactory
+
+<PageTitle>Pantry dashboard</PageTitle>
+
+<div class="page-header">
+    <div>
+        <h1>Pantry dashboard</h1>
+        <p class="subtitle">Expiration and stock alerts at a glance.</p>
+    </div>
+    <a class="btn btn-secondary" href="/pantry">Full pantry list</a>
+</div>
+
+@if (_loading)
+{
+    <p>Loading…</p>
+}
+else
+{
+    <div class="dashboard-cards">
+        <a class="dash-card dash-card-danger" href="/pantry?filter=expired">
+            <span class="dash-count">@_expired.Count</span>
+            <span class="dash-label">Expired</span>
+        </a>
+        <a class="dash-card dash-card-warning" href="/pantry?filter=expiring">
+            <span class="dash-count">@_expiringSoon.Count</span>
+            <span class="dash-label">Expiring in 7 days</span>
+        </a>
+        <a class="dash-card dash-card-info" href="/pantry?filter=lowstock">
+            <span class="dash-count">@_lowStock.Count</span>
+            <span class="dash-label">Low stock</span>
+        </a>
+        <a class="dash-card" href="/pantry?filter=nodate">
+            <span class="dash-count">@_noDate.Count</span>
+            <span class="dash-label">No expiration date</span>
+        </a>
+    </div>
+
+    @if (_expired.Count > 0)
+    {
+        <section class="dash-section">
+            <h2 class="dash-section-title danger">Expired — use or discard</h2>
+            <ul class="dash-list">
+                @foreach (var item in _expired)
+                {
+                    <li>
+                        <a href="/pantry/edit/@item.Id">@item.Name</a>
+                        <span class="dash-meta">@item.ExpiresOn?.ToString("MMM d")</span>
+                    </li>
+                }
+            </ul>
+        </section>
+    }
+
+    @if (_expiringSoon.Count > 0)
+    {
+        <section class="dash-section">
+            <h2 class="dash-section-title warning">Expiring soon</h2>
+            <ul class="dash-list">
+                @foreach (var item in _expiringSoon)
+                {
+                    <li>
+                        <a href="/pantry/edit/@item.Id">@item.Name</a>
+                        <span class="dash-meta">@FormatDaysUntil(item.ExpiresOn)</span>
+                    </li>
+                }
+            </ul>
+        </section>
+    }
+
+    @if (_lowStock.Count > 0)
+    {
+        <section class="dash-section">
+            <h2 class="dash-section-title info">Low stock</h2>
+            <ul class="dash-list">
+                @foreach (var item in _lowStock)
+                {
+                    <li>
+                        <a href="/pantry/edit/@item.Id">@item.Name</a>
+                        <span class="dash-meta">@item.Quantity:g @item.Unit (alert at @item.MinimumQuantity:g)</span>
+                    </li>
+                }
+            </ul>
+        </section>
+    }
+
+    @if (_expired.Count == 0 && _expiringSoon.Count == 0 && _lowStock.Count == 0)
+    {
+        <div class="empty-state">
+            <p>Nothing urgent right now.</p>
+            <a class="btn btn-primary" href="/pantry">View full pantry</a>
+        </div>
+    }
+}
+
+@code {
+    private List<GroceryItem> _expired = [];
+    private List<GroceryItem> _expiringSoon = [];
+    private List<GroceryItem> _lowStock = [];
+    private List<GroceryItem> _noDate = [];
+    private bool _loading = true;
+    private DateOnly _today;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _today = DateOnly.FromDateTime(DateTime.Today);
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var all = await db.GroceryItems.ToListAsync();
+
+        _expired = all
+            .Where(i => GroceryExpiration.GetStatus(i.ExpiresOn, _today) == ExpirationStatus.Expired)
+            .OrderBy(i => i.ExpiresOn)
+            .ToList();
+
+        _expiringSoon = all
+            .Where(i => GroceryExpiration.GetStatus(i.ExpiresOn, _today) == ExpirationStatus.ExpiringSoon)
+            .OrderBy(i => i.ExpiresOn)
+            .ToList();
+
+        _lowStock = all
+            .Where(i => GroceryStock.IsLowStock(i.Quantity, i.MinimumQuantity))
+            .OrderBy(i => i.Quantity)
+            .ThenBy(i => i.Name)
+            .ToList();
+
+        _noDate = all
+            .Where(i => i.ExpiresOn is null)
+            .OrderBy(i => i.Name)
+            .ToList();
+
+        _loading = false;
+    }
+
+    private string FormatDaysUntil(DateOnly? expiresOn)
+    {
+        var days = GroceryExpiration.DaysUntil(expiresOn, _today);
+        return days switch
+        {
+            0 => "today",
+            1 => "tomorrow",
+            null => "",
+            _ => $"in {days} days"
+        };
+    }
+}

@@ -1,0 +1,268 @@
+@page "/pantry/add"
+@page "/pantry/edit/{Id:guid}"
+@rendermode InteractiveServer
+@inject IDbContextFactory<KitchenHubDbContext> DbFactory
+@inject NavigationManager Navigation
+
+<PageTitle>@_pageTitle</PageTitle>
+
+<div class="page-header">
+    <div>
+        <h1>@_pageTitle</h1>
+        <p class="subtitle"><a href="/pantry">← Back to pantry</a></p>
+    </div>
+</div>
+
+@if (_loading)
+{
+    <p>Loading…</p>
+}
+else
+{
+    <EditForm Model="_item" OnValidSubmit="Save" class="grocery-form">
+        <DataAnnotationsValidator />
+
+        <section class="form-section">
+            <h2>In your pantry</h2>
+            <p class="hint">How much of this product you currently have — not recipe amounts (those come later).</p>
+
+            <div class="form-grid">
+                <div class="form-field span-2">
+                    <label for="name">Name</label>
+                    <InputText id="name" @bind-Value="_item.Name" class="form-control" placeholder="e.g. Whole milk, All-purpose flour" />
+                    <ValidationMessage For="() => _item.Name" />
+                </div>
+
+                <div class="form-field">
+                    <label for="quantity">Amount on hand</label>
+                    <InputNumber id="quantity" @bind-Value="_item.Quantity" class="form-control" />
+                </div>
+
+                <div class="form-field">
+                    <label for="stock-unit">Stock unit</label>
+                    <InputSelect id="stock-unit" @bind-Value="_selectedStockUnit" class="form-control">
+                        @foreach (var unit in StockUnits.Common)
+                        {
+                            <option value="@unit">@unit</option>
+                        }
+                        <option value="@StockUnits.Other">Other…</option>
+                    </InputSelect>
+                </div>
+
+                @if (_selectedStockUnit == StockUnits.Other)
+                {
+                    <div class="form-field span-2">
+                        <label for="custom-unit">Custom unit</label>
+                        <InputText id="custom-unit" @bind-Value="_customStockUnit" class="form-control" placeholder="e.g. bunch, sleeve" />
+                    </div>
+                }
+
+                <div class="form-field">
+                    <label for="location">Storage location</label>
+                    <InputSelect id="location" @bind-Value="_item.Location" class="form-control">
+                        @foreach (var location in Enum.GetValues<PantryLocation>())
+                        {
+                            <option value="@location">@location</option>
+                        }
+                    </InputSelect>
+                </div>
+
+                <div class="form-field">
+                    <label for="expires">Expires on</label>
+                    <InputDate id="expires" @bind-Value="_expiresOn" class="form-control" />
+                    <span class="field-hint">Leave blank if unknown</span>
+                </div>
+
+                <div class="form-field">
+                    <label for="minimum">Low-stock alert at</label>
+                    <InputNumber id="minimum" @bind-Value="_item.MinimumQuantity" class="form-control" />
+                    <span class="field-hint">Optional — alert when amount on hand is at or below this</span>
+                </div>
+            </div>
+        </section>
+
+        <details class="form-details">
+            <summary>More details (optional)</summary>
+
+            <div class="form-grid" style="margin-top: 1rem;">
+                <div class="form-field">
+                    <label for="brand">Brand</label>
+                    <InputText id="brand" @bind-Value="_item.Brand" class="form-control" />
+                </div>
+                <div class="form-field">
+                    <label for="barcode">Barcode</label>
+                    <InputText id="barcode" @bind-Value="_item.Barcode" class="form-control" />
+                </div>
+                <div class="form-field span-2">
+                    <label for="notes">Notes</label>
+                    <InputTextArea id="notes" @bind-Value="_item.Notes" class="form-control" rows="2" />
+                </div>
+            </div>
+
+            <section class="form-section nested">
+                <h3>Allergens</h3>
+                <p class="hint">Check any that apply to this product.</p>
+                <div class="checkbox-grid">
+                    @foreach (var allergen in Enum.GetValues<Allergen>())
+                    {
+                        <label class="checkbox-label">
+                            <input type="checkbox"
+                                   checked="@_selectedAllergens.Contains(allergen)"
+                                   @onchange="e => ToggleAllergen(allergen, (bool)e.Value!)" />
+                            @allergen
+                        </label>
+                    }
+                </div>
+            </section>
+
+            <section class="form-section nested">
+                <h3>Nutrition label (optional)</h3>
+                <p class="hint">From the package — recipe amounts use different units later.</p>
+                <div class="form-grid">
+                    <div class="form-field">
+                        <label>Calories</label>
+                        <InputNumber @bind-Value="_nutrition.Calories" class="form-control" />
+                    </div>
+                    <div class="form-field">
+                        <label>Protein (g)</label>
+                        <InputNumber @bind-Value="_nutrition.ProteinGrams" class="form-control" />
+                    </div>
+                    <div class="form-field">
+                        <label>Carbs (g)</label>
+                        <InputNumber @bind-Value="_nutrition.CarbohydrateGrams" class="form-control" />
+                    </div>
+                    <div class="form-field">
+                        <label>Fat (g)</label>
+                        <InputNumber @bind-Value="_nutrition.FatGrams" class="form-control" />
+                    </div>
+                </div>
+            </section>
+        </details>
+
+        <div class="form-actions">
+            <button type="submit" class="btn btn-primary">Save to pantry</button>
+            <a class="btn btn-secondary" href="/pantry">Cancel</a>
+        </div>
+    </EditForm>
+}
+
+@code {
+    [Parameter] public Guid? Id { get; set; }
+
+    private GroceryItem _item = new() { Quantity = 1, Unit = "each" };
+    private NutritionFacts _nutrition = new();
+    private HashSet<Allergen> _selectedAllergens = [];
+    private DateTime? _expiresOn;
+    private string _selectedStockUnit = "each";
+    private string _customStockUnit = "";
+    private bool _loading = true;
+    private bool _isEdit => Id.HasValue;
+    private string _pageTitle => _isEdit ? "Edit grocery item" : "Add grocery item";
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (_isEdit)
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var existing = await db.GroceryItems.FindAsync(Id!.Value);
+            if (existing is null)
+            {
+                Navigation.NavigateTo("/pantry");
+                return;
+            }
+
+            _item = existing;
+            _nutrition = existing.Nutrition ?? new NutritionFacts();
+            _selectedAllergens = existing.Allergens.ToHashSet();
+            _expiresOn = existing.ExpiresOn?.ToDateTime(TimeOnly.MinValue);
+            SetStockUnitFromItem(existing.Unit);
+        }
+
+        _loading = false;
+    }
+
+    private void SetStockUnitFromItem(string unit)
+    {
+        if (StockUnits.Common.Contains(unit, StringComparer.OrdinalIgnoreCase))
+        {
+            _selectedStockUnit = StockUnits.Common.First(u => u.Equals(unit, StringComparison.OrdinalIgnoreCase));
+        }
+        else
+        {
+            _selectedStockUnit = StockUnits.Other;
+            _customStockUnit = unit;
+        }
+    }
+
+    private void ToggleAllergen(Allergen allergen, bool selected)
+    {
+        if (selected)
+        {
+            _selectedAllergens.Add(allergen);
+        }
+        else
+        {
+            _selectedAllergens.Remove(allergen);
+        }
+    }
+
+    private async Task Save()
+    {
+        _item.Unit = _selectedStockUnit == StockUnits.Other
+            ? (string.IsNullOrWhiteSpace(_customStockUnit) ? "each" : _customStockUnit.Trim())
+            : _selectedStockUnit;
+
+        _item.ExpiresOn = _expiresOn.HasValue
+            ? DateOnly.FromDateTime(_expiresOn.Value)
+            : null;
+
+        _item.Allergens = _selectedAllergens.OrderBy(a => a).ToList();
+        _item.Nutrition = HasNutritionData() ? _nutrition : null;
+        _item.UpdatedAt = DateTimeOffset.UtcNow;
+
+        await using var db = await DbFactory.CreateDbContextAsync();
+
+        if (_isEdit)
+        {
+            var entity = await db.GroceryItems.FindAsync(_item.Id);
+            if (entity is null)
+            {
+                Navigation.NavigateTo("/pantry");
+                return;
+            }
+
+            CopyToEntity(entity);
+        }
+        else
+        {
+            _item.CreatedAt = DateTimeOffset.UtcNow;
+            db.GroceryItems.Add(_item);
+        }
+
+        await db.SaveChangesAsync();
+        Navigation.NavigateTo("/pantry");
+    }
+
+    private void CopyToEntity(GroceryItem entity)
+    {
+        entity.Name = _item.Name;
+        entity.Brand = _item.Brand;
+        entity.Barcode = _item.Barcode;
+        entity.Quantity = _item.Quantity;
+        entity.MinimumQuantity = _item.MinimumQuantity;
+        entity.Unit = _item.Unit;
+        entity.Location = _item.Location;
+        entity.ExpiresOn = _item.ExpiresOn;
+        entity.Notes = _item.Notes;
+        entity.Allergens = _item.Allergens;
+        entity.Nutrition = _item.Nutrition;
+        entity.UpdatedAt = _item.UpdatedAt;
+    }
+
+    private bool HasNutritionData() =>
+        _nutrition.Calories.HasValue
+        || _nutrition.ProteinGrams.HasValue
+        || _nutrition.CarbohydrateGrams.HasValue
+        || _nutrition.FatGrams.HasValue
+        || !string.IsNullOrWhiteSpace(_nutrition.ServingDescription);
+}

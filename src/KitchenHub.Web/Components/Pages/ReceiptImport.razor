@@ -1,0 +1,221 @@
+@page "/pantry/import"
+@rendermode InteractiveServer
+@inject IDbContextFactory<KitchenHubDbContext> DbFactory
+@inject NavigationManager Navigation
+
+<PageTitle>Import from receipt</PageTitle>
+
+<div class="page-header">
+    <div>
+        <h1>Import from receipt</h1>
+        <p class="subtitle">Paste receipt text, review the guessed items, then add them to your pantry.</p>
+    </div>
+    <a class="btn btn-secondary" href="/pantry">Back to pantry</a>
+</div>
+
+@if (_step == ImportStep.Paste)
+{
+    <section class="form-section">
+        <h2>Paste receipt text</h2>
+        <p class="hint">
+            Copy text from an emailed receipt, a scan that already has selectable text, or type a few lines to try it.
+            Photo/OCR can plug into this same review step later.
+        </p>
+        <textarea class="form-control receipt-textarea"
+                  rows="14"
+                  @bind="_receiptText"
+                  placeholder="@Placeholder"></textarea>
+        <div class="form-actions">
+            <button type="button" class="btn btn-primary" @onclick="Parse" disabled="@string.IsNullOrWhiteSpace(_receiptText)">
+                Parse receipt
+            </button>
+        </div>
+    </section>
+}
+else if (_step == ImportStep.Review)
+{
+    <section class="form-section">
+        <h2>Review items</h2>
+        <p class="hint">Uncheck anything that isn’t a grocery. Edit names, amounts, and units before importing.</p>
+
+        @if (_lines.Count == 0)
+        {
+            <div class="empty-state">
+                <p>No grocery lines detected. Try a different paste, or add items manually.</p>
+                <button type="button" class="btn btn-secondary" @onclick="BackToPaste">Try again</button>
+            </div>
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th></th>
+                            <th>Name</th>
+                            <th>Qty</th>
+                            <th>Unit</th>
+                            <th>Price</th>
+                            <th>Confidence</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var line in _lines)
+                        {
+                            <tr class="@(line.Confidence < 0.6 ? "row-low-confidence" : null)">
+                                <td>
+                                    <input type="checkbox" @bind="line.Include" />
+                                </td>
+                                <td>
+                                    <InputText @bind-Value="line.Name" class="form-control" />
+                                    <div class="field-hint">@line.RawText</div>
+                                </td>
+                                <td style="width: 5.5rem;">
+                                    <InputNumber @bind-Value="line.Quantity" class="form-control" />
+                                </td>
+                                <td style="width: 7rem;">
+                                    <InputSelect @bind-Value="line.Unit" class="form-control">
+                                        @foreach (var unit in StockUnits.Common)
+                                        {
+                                            <option value="@unit">@unit</option>
+                                        }
+                                        @if (!StockUnits.Common.Contains(line.Unit))
+                                        {
+                                            <option value="@line.Unit">@line.Unit</option>
+                                        }
+                                    </InputSelect>
+                                </td>
+                                <td>
+                                    @(line.LineTotal.HasValue ? line.LineTotal.Value.ToString("C") : "—")
+                                </td>
+                                <td>
+                                    <span class="badge @(line.Confidence >= 0.75 ? "badge-ok" : line.Confidence >= 0.5 ? "badge-warning" : "badge-danger")">
+                                        @((int)(line.Confidence * 100))%
+                                    </span>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+
+            @if (_skipped.Count > 0)
+            {
+                <details class="form-details" style="margin-top: 1rem;">
+                    <summary>Skipped lines (@_skipped.Count)</summary>
+                    <ul class="dash-list" style="margin-top: 0.75rem;">
+                        @foreach (var skip in _skipped)
+                        {
+                            <li><span class="muted">@skip</span></li>
+                        }
+                    </ul>
+                </details>
+            }
+
+            <div class="form-actions">
+                <button type="button" class="btn btn-primary" @onclick="ImportSelected" disabled="@(!AnySelected)">
+                    Add @_selectedCount to pantry
+                </button>
+                <button type="button" class="btn btn-secondary" @onclick="BackToPaste">Parse again</button>
+            </div>
+
+            @if (!string.IsNullOrEmpty(_error))
+            {
+                <p class="validation-message">@_error</p>
+            }
+        }
+    </section>
+}
+else
+{
+    <div class="empty-state">
+        <p>Added @_importedCount item@(_importedCount == 1 ? "" : "s") to your pantry.</p>
+        <a class="btn btn-primary" href="/pantry">View pantry</a>
+        <button type="button" class="btn btn-secondary" @onclick="Reset">Import another receipt</button>
+    </div>
+}
+
+@code {
+    private enum ImportStep { Paste, Review, Done }
+
+    private ImportStep _step = ImportStep.Paste;
+    private string _receiptText = "";
+    private List<ParsedReceiptLine> _lines = [];
+    private List<string> _skipped = [];
+    private int _importedCount;
+    private string? _error;
+
+    private bool AnySelected => _lines.Any(l => l.Include && !string.IsNullOrWhiteSpace(l.Name));
+    private int _selectedCount => _lines.Count(l => l.Include && !string.IsNullOrWhiteSpace(l.Name));
+
+    private static readonly string Placeholder =
+        "Example:" + Environment.NewLine + Environment.NewLine +
+        "2x Large Eggs 4.99" + Environment.NewLine +
+        "WHOLE MILK 3.49" + Environment.NewLine +
+        "BANANAS 1.24 lb 0.73" + Environment.NewLine +
+        "BREAD WHEAT 2.89" + Environment.NewLine +
+        "SUBTOTAL 12.10" + Environment.NewLine +
+        "TAX 0.97" + Environment.NewLine +
+        "TOTAL 13.07";
+
+    private void Parse()
+    {
+        var result = ReceiptTextParser.Parse(_receiptText);
+        _lines = result.Lines.ToList();
+        _skipped = result.SkippedLines.ToList();
+        _error = null;
+        _step = ImportStep.Review;
+    }
+
+    private void BackToPaste()
+    {
+        _step = ImportStep.Paste;
+        _error = null;
+    }
+
+    private async Task ImportSelected()
+    {
+        var selected = _lines
+            .Where(l => l.Include && !string.IsNullOrWhiteSpace(l.Name))
+            .ToList();
+
+        if (selected.Count == 0)
+        {
+            _error = "Select at least one item to import.";
+            return;
+        }
+
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var now = DateTimeOffset.UtcNow;
+
+        foreach (var line in selected)
+        {
+            db.GroceryItems.Add(new GroceryItem
+            {
+                Name = line.Name.Trim(),
+                Quantity = line.Quantity <= 0 ? 1 : line.Quantity,
+                Unit = string.IsNullOrWhiteSpace(line.Unit) ? "each" : line.Unit,
+                Location = PantryLocation.Pantry,
+                Notes = line.LineTotal.HasValue
+                    ? $"Imported from receipt (line total {line.LineTotal.Value:C})"
+                    : "Imported from receipt",
+                CreatedAt = now,
+                UpdatedAt = now
+            });
+        }
+
+        await db.SaveChangesAsync();
+        _importedCount = selected.Count;
+        _step = ImportStep.Done;
+    }
+
+    private void Reset()
+    {
+        _receiptText = "";
+        _lines = [];
+        _skipped = [];
+        _importedCount = 0;
+        _error = null;
+        _step = ImportStep.Paste;
+    }
+}

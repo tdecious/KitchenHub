@@ -10,7 +10,7 @@ public static class DependencyInjection
         this IServiceCollection services,
         string connectionString)
     {
-        services.AddDbContext<KitchenHubDbContext>(options =>
+        services.AddDbContextFactory<KitchenHubDbContext>(options =>
             options.UseSqlite(connectionString));
 
         return services;

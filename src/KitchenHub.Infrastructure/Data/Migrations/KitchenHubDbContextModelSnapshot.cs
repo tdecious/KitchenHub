@@ -44,6 +44,9 @@ namespace KitchenHub.Infrastructure.Data.Migrations
                     b.Property<int>("Location")
                         .HasColumnType("INTEGER");
 
+                    b.Property<decimal?>("MinimumQuantity")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(200)
